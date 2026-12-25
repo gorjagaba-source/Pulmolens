@@ -25,7 +25,7 @@ st.markdown('''<style>
 .hero h1 {color:#fff;font-size:clamp(1.9rem,3vw,2.65rem);line-height:1.12;margin:10px 0 9px;max-width:85%;}
 .hero p {color:#c9dedd;margin:0;font-size:1rem;max-width:80%;line-height:1.5;}
 .brand {color:#9ee3d7;font-size:.8rem;font-weight:750;letter-spacing:.19em;}
-[data-testid="stCaptionContainer"] {color:#546777;}
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {color:#546777;}
 [data-testid="stVerticalBlockBorderWrapper"] {background:#fff;border-color:var(--pl-line);border-radius:15px;}
 [data-testid="stFileUploaderDropzone"] {background:#eef3f3;border:1px dashed #a7bdc3;border-radius:12px;}
 [data-testid="stImage"] {background:#14232d;border:1px solid #304653;border-radius:12px;padding:10px;overflow:hidden;}
@@ -142,8 +142,7 @@ left, right = st.columns([1, 1.15], gap="large")
 image = None
 with left:
     st.subheader("Radiograph viewer")
-    upload = st.file_uploader("Upload chest radiograph", type=["jpg", "jpeg", "png"], help="Single JPG or PNG, maximum 10 MB.")
-    st.caption("JPG or PNG · Maximum accepted file: 10 MB")
+    upload = st.file_uploader("Upload chest radiograph", type=["jpg", "jpeg", "png"], help="Single JPG or PNG, maximum 10 MB.", max_upload_size=10)
     if upload:
         try:
             image = prepare_image(upload)
@@ -160,7 +159,7 @@ with right:
         report = st.text_area("Submitted radiology report", height=130, max_chars=6000)
         context = st.text_area("Clinical context (optional)", max_chars=1500)
     st.caption("Inputs are sent to Google Gemini. Use only authorized, non-sensitive research material. Never upload private medical records or patient identifiers, including embedded image labels.")
-    consent = st.checkbox("I confirm that the material is authorized and non-sensitive, with no patient identifiers.")
+    consent = st.checkbox("I confirm authorized, non-sensitive material with no identifiers.")
     if not key:
         st.warning("Analysis service is not configured.")
     ready = bool(image and consent and key and (mode == "Image assessment" or report.strip()))
