@@ -518,7 +518,7 @@ if run:
         }
 
     except Exception as exc:
-        status = getattr(exc, "code", None); print("PULMOLENS_DIAGNOSTIC", type(exc).__
+        status = getattr(exc, "code", None); print(type(exc).__name__, status)
 
         if status == 429:
             st.error(
