@@ -129,6 +129,123 @@ def error_message(exc):
         return "The model request timed out. Retry when the service is available."
     return "The model could not complete this stage. Please retry when the service is available."
 
+
+# Hand-authored, non-patient text fixtures. These exercise concordance, not image interpretation.
+DEMO_CASES = {
+    "Explicit contradiction": {
+        "observations": [{"region": "Right lung", "observation": "Possible focal rounded opacity in the right upper lung zone.", "status": "Possible finding"}],
+        "report": "No focal pulmonary opacity is identified in the right lung.",
+        "expected": ["Possible inconsistency"],
+        "reason": "The report explicitly denies a possible observation."
+    },
+    "Unmentioned finding": {
+        "observations": [{"region": "Left pleura", "observation": "Possible small left pleural effusion.", "status": "Possible finding"}, {"region": "Heart", "observation": "Cardiomediastinal silhouette is within expected size limits.", "status": "No obvious finding"}],
+        "report": "Cardiomediastinal silhouette is within expected size limits.",
+        "expected": ["Possible omission"],
+        "reason": "The report does not address the possible left pleural effusion."
+    },
+    "Matching statement": {
+        "observations": [{"region": "Left lung", "observation": "No obvious focal consolidation in the left lung.", "status": "No obvious finding"}],
+        "report": "No focal consolidation in the left lung.",
+        "expected": [],
+        "reason": "The two statements agree within the limited scope of the fixture. This does not establish image accuracy."
+    },
+    "Limited evidence": {
+        "observations": [{"region": "Right apex", "observation": "Right apex cannot be assessed because it is obscured.", "status": "Not assessable"}],
+        "report": "No right apical opacity is seen.",
+        "expected": ["Insufficient evidence"],
+        "reason": "The observation cannot support or refute the report's assertion."
+    }
+}
+
+
+def expected_label(categories):
+    return ", ".join(categories) if categories else "No discrepancy"
+
+
+def render_demo(key, model):
+    st.header("Demonstration & evaluation")
+    st.caption("Controlled text-only scenarios · No patient data or radiograph required")
+    st.info("The observations below are authored test fixtures, not generated from an image. Running a case sends only the supplied fictional observations and report to Gemini for real-time comparison.")
+    name = st.selectbox("Select test scenario", list(DEMO_CASES), key="demo_case")
+    case = DEMO_CASES[name]
+    left, right = st.columns(2, gap="large")
+    with left:
+        with st.container(border=True):
+            st.markdown("**Reference observations**")
+            for f in case["observations"]:
+                st.text(f["region"])
+                status_chip(f["status"], "review" if f["status"] == "Possible finding" else "uncertain" if f["status"] == "Not assessable" else "neutral")
+                st.text(f["observation"])
+    with right:
+        with st.container(border=True):
+            st.markdown("**Test radiology report**")
+            st.text(case["report"])
+            st.caption("Fixed report for reproducible category testing.")
+    with st.expander("Expected behavior and scoring"):
+        st.markdown("**Expected category:** " + expected_label(case["expected"]))
+        st.text(case["reason"])
+        st.caption("An exact match requires the same category list, including count. This checks classification only, not correctness of clinical observations or rationale. Human review is still needed.")
+    if "demo_results" not in st.session_state:
+        st.session_state["demo_results"] = {}
+    ledger = st.session_state["demo_results"]
+    if st.button("Run live comparison", type="primary", width="stretch", disabled=not bool(key)):
+        import time
+        started = time.monotonic()
+        try:
+            with st.spinner("Comparing test observations and report..."):
+                payload = json.dumps({"observations": {"findings": case["observations"], "limitations": ["Synthetic text fixture; no image supplied."]}, "submitted_report": case["report"], "context": ""}, ensure_ascii=False, separators=(",", ":"))
+                comparison = request(genai.Client(api_key=key), model, Comparison, COMPARE_PROMPT + "\nINPUT DATA:\n" + payload)
+            actual = [d.category for d in comparison.discrepancies]
+            ledger[name] = {"status": "Match" if sorted(actual) == sorted(case["expected"]) else "Mismatch", "expected": case["expected"], "actual": actual, "comparison": comparison.model_dump(), "seconds": round(time.monotonic() - started, 1), "model": model}
+        except Exception as exc:
+            log_error("demo", exc)
+            ledger[name] = {"status": "Incomplete", "expected": case["expected"], "actual": None, "comparison": None, "seconds": round(time.monotonic() - started, 1), "model": model, "message": error_message(exc)}
+    current = ledger.get(name)
+    if current:
+        st.subheader("Scenario result")
+        if current["status"] == "Incomplete":
+            st.warning(current.get("message", "Comparison incomplete."))
+        else:
+            cols = st.columns(3)
+            cols[0].metric("Category match", current["status"])
+            cols[1].metric("Potential discrepancies", len(current["actual"]))
+            cols[2].metric("Elapsed", str(current["seconds"]) + " s")
+            cmp = Comparison(**current["comparison"])
+            st.text(cmp.summary)
+            for d in cmp.discrepancies:
+                with st.container(border=True):
+                    status_chip(d.category, "uncertain" if d.category == "Insufficient evidence" else "review")
+                    lc, rc = st.columns(2)
+                    with lc:
+                        st.markdown("**Submitted report**")
+                        st.text(d.report_statement)
+                    with rc:
+                        st.markdown("**Reference observation**")
+                        st.text(d.model_observation)
+                    st.markdown("**Comparison rationale**")
+                    st.text(d.rationale)
+            if cmp.concordant_observations:
+                st.markdown("**Areas of potential agreement**")
+                for item in cmp.concordant_observations:
+                    st.text(item)
+            with st.expander("Model limitations"):
+                for item in cmp.limitations:
+                    st.text(item)
+    st.divider()
+    st.subheader("Evaluation dashboard")
+    completed = sum(r["status"] in ("Match", "Mismatch") for r in ledger.values())
+    matches = sum(r["status"] == "Match" for r in ledger.values())
+    incomplete = sum(r["status"] == "Incomplete" for r in ledger.values())
+    cols = st.columns(3)
+    cols[0].metric("Completed scenarios", str(completed) + " / " + str(len(DEMO_CASES)))
+    cols[1].metric("Exact category matches", str(matches) + " / " + str(completed) if completed else "Not run")
+    cols[2].metric("Incomplete", incomplete)
+    st.table([{"Scenario": n, "Expected": expected_label(c["expected"]), "Observed": expected_label(ledger[n]["actual"]) if n in ledger and ledger[n]["actual"] is not None else "—", "Result": ledger[n]["status"] if n in ledger else "Not run", "Latency (s)": str(ledger[n]["seconds"]) if n in ledger else "—"} for n, c in DEMO_CASES.items()])
+    st.caption("Latest attempt per scenario in this browser session. Incomplete requests are excluded from the match denominator. These four authored fixtures are a smoke test, not a clinical validation dataset, sensitivity estimate or diagnostic accuracy score.")
+    if ledger:
+        st.download_button("Export evaluation results", json.dumps({"scope": "Synthetic text concordance smoke test only", "model": model, "results": ledger}, indent=2, ensure_ascii=False), file_name="pulmolens-evaluation.json", mime="application/json")
+
 key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
 model = setting("GEMINI_MODEL", "gemini-3.8-flash")
 st.markdown('''<div class="hero"><div class="brand">PULMOLENS</div><h1>Radiology Review Workspace</h1><p>Independent observations and a structured comparison of chest radiographs and submitted reports.</p></div>''', unsafe_allow_html=True)
@@ -142,6 +259,11 @@ with st.sidebar:
     st.caption("Model: " + model)
     with st.expander("Evaluation methodology"):
         st.write("The model first observes the image without seeing the report. A separate text-only comparison evaluates concordance between those observations and the report. This is not independent radiologist validation. Clinical accuracy has not yet been benchmarked.")
+
+workspace = st.radio("Workspace", ["Live radiograph review", "Demo & evaluation"], horizontal=True)
+if workspace == "Demo & evaluation":
+    render_demo(key, model)
+    st.stop()
 
 left, right = st.columns([1, 1.15], gap="large")
 image = None
