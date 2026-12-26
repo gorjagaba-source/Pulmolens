@@ -75,7 +75,7 @@ st.markdown('''<style>
 }
 </style>''', unsafe_allow_html=True)
 
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 FAST = "Faster review"
 STANDARD = "Original image settings"
 MATERIAL = "Potentially material"
@@ -271,6 +271,138 @@ DEMO_CASES = {
 def expected_label(categories):
     return ", ".join(categories) if categories else "No discrepancy"
 
+
+# Document exports are generated locally from the validated result, without
+# another model request or external dependency.
+def clean_text(value):
+    return str(value if value is not None else "-").replace("\r\n", "\n").replace("\r", "\n")
+
+def assessment_sections(result):
+    a = result["assessment"]
+    c = result.get("comparison")
+    t = result.get("timing", {})
+    sections = [
+        ("Review details", [f"Generated (UTC): {result.get('timestamp', '-').replace('T', ' ')}", f"Image model: {result.get('model', '-')}", f"Processing: {result.get('image_profile', '-')}", f"Report comparison: {result.get('comparison_status', 'Not requested')}"]),
+        ("Image quality and scope", [f"Study type: {a['image_type']}", f"Quality: {a['quality']}", a['quality_notes']]),
+        ("Summary of image observations", [a['summary']]),
+        ("Regional observations", [f"{f['region']} | {f['status']}\n{f['observation']}" for f in a['findings']] or ["No regional observations were generated."]),
+    ]
+    if c is not None:
+        sections.append(("Report concordance", [f"Comparison model: {result.get('comparison_model', '-')}", c['summary'], "Text comparison only; neither source is ground truth."]))
+        sections.append(("Potential discrepancies", [f"{d['category']} | {d['significance']}\nSubmitted report: {d['report_statement']}\nModel observation: {d['model_observation']}\nRationale: {d['rationale']}" for d in c['discrepancies']] or ["No discrepancy identified by the model; this does not establish report accuracy."]))
+        sections.append(("Areas of potential agreement", c['concordant_observations'] or ["No potential agreement listed."]))
+    elif result.get('comparison_status') != 'Not requested':
+        sections.append(("Report concordance", [result.get('comparison_status', 'Incomplete'), result.get('comparison_message', 'No completed comparison is available.')]))
+    sections.append(("Review limitations", a['limitations'] + (c['limitations'] if c else []) or ["No additional limitations listed by the model."]))
+    sections.append(("Processing time", [f"Image analysis: {seconds_label(t.get('image_seconds'))}" + (" (reused from session)" if t.get('image_reused') else ""), f"Report comparison: {seconds_label(t.get('comparison_seconds'))}", f"Current run: {seconds_label(t.get('current_run_seconds'))}"]))
+    return sections
+
+def evaluation_sections(ledger, model):
+    sections = [("Evaluation scope", ["Authored synthetic text scenarios, not clinical validation or diagnostic accuracy measurements.", f"Model: {model}", f"Completed: {sum(r['status'] in ('Match', 'Mismatch') for r in ledger.values())} / {len(DEMO_CASES)}"])]
+    for name, case in DEMO_CASES.items():
+        r = ledger.get(name, {})
+        items = [f"Category result: {r.get('status', 'Not run')}", f"Expected: {expected_label(case['expected'])}"]
+        if r.get('actual') is not None:
+            items.extend([f"Observed: {expected_label(r['actual'])}", f"Significance match: {'Match' if r.get('significance_match') else 'Mismatch'}", f"Elapsed: {r.get('seconds', '-')} s"])
+            c = r.get('comparison') or {}
+            if c.get('summary'):
+                items.append(c['summary'])
+            for d in c.get('discrepancies', []):
+                items.append(f"{d['category']} | {d['significance']}\nReport: {d['report_statement']}\nReference observation: {d['model_observation']}\nRationale: {d['rationale']}")
+            if c.get('concordant_observations'):
+                items.append("Potential agreements:\n" + "\n".join(c['concordant_observations']))
+            if c.get('limitations'):
+                items.append("Limitations:\n" + "\n".join(c['limitations']))
+        elif r.get('message'):
+            items.append(r['message'])
+        sections.append((name, items))
+    return sections
+
+REPORT_NOTICE = "AI-generated research material. Independent human review is required. Not validated for diagnosis, triage or patient management."
+
+def text_report(title, sections):
+    parts = ["PULMOLENS | " + title, REPORT_NOTICE]
+    for heading, items in sections:
+        parts.append(heading.upper() + "\n" + "\n\n".join(clean_text(i) for i in items))
+    return "\n\n".join(parts) + "\n"
+
+def pdf_report(title, sections):
+    # Compact, searchable A4 PDF using standard built-in PDF fonts.
+    import textwrap
+    import unicodedata
+    def literal(value):
+        value = clean_text(value).replace("\t", " ")
+        encoded = unicodedata.normalize("NFKC", value).encode("cp1252", "replace")
+        return b"(" + encoded.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)") + b")"
+    pages = []
+    commands = []
+    y = 0
+    def line(value, x, yy, size=10, bold=False, color="0.08 0.16 0.23"):
+        commands.append(f"BT /{'F2' if bold else 'F1'} {size} Tf {color} rg 1 0 0 1 {x} {yy} Tm ".encode() + literal(value) + b" Tj ET")
+    def new_page():
+        nonlocal commands, y
+        commands = []
+        commands.append(b"0.06 0.16 0.23 rg 0 753 595 89 re f")
+        line("P U L M O L E N S", 42, 815, 10, True, "0.64 0.89 0.84")
+        line(title, 42, 787, 19, True, "1 1 1")
+        line("Research review | Human review required", 42, 768, 9, False, "0.84 0.91 0.91")
+        y = 726
+    def end_page():
+        commands.append(b"0.83 0.88 0.89 RG 42 49 m 553 49 l S")
+        line("Research only - not for clinical decisions", 42, 32, 8, False, "0.28 0.37 0.41")
+        line(f"Page {len(pages)+1}", 510, 32, 8, False, "0.28 0.37 0.41")
+        pages.append(b"\n".join(commands))
+    def ensure(n=17):
+        if y - n < 66:
+            end_page()
+            new_page()
+    def paragraph(value):
+        nonlocal y
+        for logical in clean_text(value).splitlines() or [""]:
+            for row in textwrap.wrap(logical, width=72, replace_whitespace=True, break_long_words=True, break_on_hyphens=True) or [""]:
+                ensure()
+                line(row, 42, y)
+                y -= 15
+        y -= 8
+    new_page()
+    paragraph(REPORT_NOTICE)
+    for heading, items in sections:
+        ensure(55)
+        y -= 7
+        line(heading, 42, y, 13, True, "0.03 0.46 0.43")
+        y -= 21
+        for item in items:
+            paragraph(item)
+    end_page()
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"]
+    kids = []
+    for content in pages:
+        page_obj = len(objects) + 1
+        kids.append(f"{page_obj} 0 R")
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {page_obj+1} 0 R >>".encode())
+        objects.append(f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream")
+    objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode()
+    output = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(output))
+        output.extend(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(output)
+    output.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        output.extend(f"{offset:010d} 00000 n \n".encode())
+    output.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(output)
+
+def show_exports(title, sections, filename, data):
+    st.subheader("Download report")
+    st.caption("A readable report of this result, including findings, limitations and review status. No additional AI request is needed.")
+    st.download_button("Download PDF report", pdf_report(title, sections), file_name=filename + ".pdf", mime="application/pdf", type="primary", width="stretch", on_click="ignore")
+    st.download_button("Download plain text", text_report(title, sections), file_name=filename + ".txt", mime="text/plain", width="stretch", on_click="ignore")
+    with st.expander("Technical data (optional)"):
+        st.caption("JSON is intended for developers and reproducible research, not as a reading-format report.")
+        st.download_button("Download JSON data", json.dumps(data, indent=2, ensure_ascii=False), file_name=filename + ".json", mime="application/json", on_click="ignore")
+
 def render_demo(key, model):
     st.header("Demonstration & evaluation")
     st.caption("Controlled text-only scenarios - No patient data or radiograph required")
@@ -361,7 +493,7 @@ def render_demo(key, model):
     st.table(rows)
     st.caption("Latest attempt per scenario in this session. Incomplete requests are excluded from denominators. These are authored smoke tests, not clinical validation or diagnostic accuracy measurements.")
     if ledger:
-        st.download_button("Export evaluation results", json.dumps({"version": APP_VERSION, "scope": "Synthetic text concordance and tentative significance smoke test only", "model": model, "results": ledger}, indent=2, ensure_ascii=False), file_name="pulmolens-evaluation.json", mime="application/json")
+        show_exports("Evaluation report", evaluation_sections(ledger, model), "pulmolens-evaluation", {"version": APP_VERSION, "scope": "Synthetic text concordance and tentative significance smoke test only", "model": model, "results": ledger})
 
 key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
 model = setting("GEMINI_MODEL", "gemini-3.8-flash")
@@ -413,6 +545,15 @@ with right:
         st.warning("Analysis service is not configured.")
     ready = bool(image and consent and key and (mode == "Image assessment" or report.strip()))
     run = st.button("Run structured review", type="primary", width="stretch", disabled=not ready)
+    if not ready and key:
+        missing = []
+        if image is None:
+            missing.append("upload a readable JPG or PNG")
+        if mode == "Report concordance" and not report.strip():
+            missing.append("enter the submitted report")
+        if not consent:
+            missing.append("confirm authorized research material")
+        st.caption("To start: " + "; ".join(missing) + ".")
 
 image_id = hashlib.sha256((image or b"") + json.dumps([APP_VERSION, model, profile]).encode()).hexdigest()
 review_id = hashlib.sha256(json.dumps([image_id, compare_model, mode, report, context, consent]).encode()).hexdigest()
@@ -520,4 +661,4 @@ if result:
             st.info("Independent human review is required. No clinical accuracy, safety, urgency or calibrated confidence is claimed.")
     export = dict(result, intended_use="Research only; not for clinical decisions.",
                   comparison_method="Text comparison of independent model observations and report; tentative significance labels")
-    st.download_button("Export structured assessment", json.dumps(export, indent=2, ensure_ascii=False), file_name="pulmolens-assessment.json", mime="application/json")
+    show_exports("Structured radiograph assessment", assessment_sections(result), "pulmolens-assessment", export)
