@@ -46,6 +46,33 @@ st.markdown('''<style>
 .pl-status.uncertain {background:#e9edf5;color:#3e547b;}
 .pl-status.neutral {background:#e7f0ed;color:#315d54;}
 @media (max-width:780px) {.block-container {padding:2rem 1.1rem;} .hero {padding:25px 22px;} .hero:after {display:none;} .hero h1,.hero p {max-width:100%;}}
+
+/* Keep the light workspace legible even when a device requests dark colors. */
+:root, .stApp {color-scheme:light;}
+.stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stWidgetLabel"] p,
+.stApp [data-testid="stRadio"] label, .stApp [data-testid="stRadio"] label p,
+.stApp [data-testid="stCheckbox"] label, .stApp [data-testid="stCheckbox"] label p,
+.stApp [data-testid="stFileUploader"] label, .stApp [data-testid="stFileUploader"] small,
+.stApp [data-testid="stFileUploader"] [data-testid="stMarkdownContainer"] p {color:var(--pl-ink) !important; opacity:1;}
+.stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] p {color:#465d66 !important; opacity:1;}
+.stApp [data-testid="stFileUploaderDropzone"] {background:#eaf1f2 !important; color:var(--pl-ink) !important;}
+.stApp [data-testid="stFileUploaderDropzone"] span, .stApp [data-testid="stFileUploaderDropzone"] small {color:var(--pl-muted) !important;}
+.stApp [data-testid="stFileUploaderDropzone"] button, .stApp button[kind="secondary"] {background:#fff !important; color:var(--pl-ink) !important; border:1px solid #a7bdc3 !important; border-radius:10px;}
+.stApp [data-testid="stFileUploaderDropzone"] button svg, .stApp [data-testid="stFileUploaderDropzone"] button span {color:var(--pl-ink) !important;}
+.stApp [data-testid="stRadio"] label:has(input:not(:checked)) > div:first-child {background:#fff !important; border-color:#78929b !important;}
+.stApp [data-testid="stRadio"] label:has(input:checked) > div:first-child {background:var(--pl-teal) !important; border-color:var(--pl-teal) !important;}
+.stApp textarea, .stApp input:not([type="radio"]):not([type="checkbox"]):not([type="file"]) {background:#fff !important; color:var(--pl-ink) !important;}
+.stApp [data-baseweb="select"] > div {background:#fff !important; color:var(--pl-ink) !important;}
+.stApp [data-testid="stHeader"] button {color:var(--pl-ink) !important;}
+.stApp [data-testid="stTabs"] button {color:var(--pl-ink) !important;}
+.stApp .hero h1 {color:#fff;}
+.stApp .hero p {color:#c9dedd;}
+@media (max-width:780px) {
+  .block-container {padding:3rem 1rem 2rem;}
+  .hero {padding:24px 20px;}
+  .hero h1 {font-size:clamp(1.65rem,6.5vw,2.1rem);}
+  .stApp [data-testid="stRadio"] [role="radiogroup"] {flex-wrap:wrap;gap:.65rem 1rem;}
+}
 </style>''', unsafe_allow_html=True)
 
 APP_VERSION = "2.1"
@@ -246,7 +273,7 @@ def expected_label(categories):
 
 def render_demo(key, model):
     st.header("Demonstration & evaluation")
-    st.caption("Controlled text-only scenarios Â· No patient data or radiograph required")
+    st.caption("Controlled text-only scenarios - No patient data or radiograph required")
     st.info("Authored test fixtures, not image-generated or patient observations. Only the fictional observations and report are sent to Gemini.")
     name = st.selectbox("Select test scenario", list(DEMO_CASES), key="demo_case")
     case = DEMO_CASES[name]
@@ -327,10 +354,10 @@ def render_demo(key, model):
     for n, case in DEMO_CASES.items():
         r = ledger.get(n, {})
         rows.append({"Scenario": n, "Expected": expected_label(case["expected"]),
-                     "Observed": expected_label(r["actual"]) if r.get("actual") is not None else "â",
+                     "Observed": expected_label(r["actual"]) if r.get("actual") is not None else "-",
                      "Category": r.get("status", "Not run"),
-                     "Significance": ("Match" if r["significance_match"] else "Mismatch") if r.get("significance_match") is not None else "â",
-                     "Latency (s)": r.get("seconds", "â")})
+                     "Significance": ("Match" if r["significance_match"] else "Mismatch") if r.get("significance_match") is not None else "-",
+                     "Latency (s)": r.get("seconds", "-")})
     st.table(rows)
     st.caption("Latest attempt per scenario in this session. Incomplete requests are excluded from denominators. These are authored smoke tests, not clinical validation or diagnostic accuracy measurements.")
     if ledger:
@@ -341,10 +368,10 @@ model = setting("GEMINI_MODEL", "gemini-3.8-flash")
 compare_model = setting("GEMINI_COMPARE_MODEL", model)
 
 st.markdown('''<div class="hero"><div class="brand">PULMOLENS</div><h1>Radiology Review Workspace</h1><p>Independent observations and a structured comparison of chest radiographs and submitted reports.</p></div>''', unsafe_allow_html=True)
-st.caption("Research use only Â· Not validated for diagnosis, triage or patient management.")
+st.caption("Research use only - Not validated for diagnosis, triage or patient management.")
 with st.sidebar:
     st.header("PulmoLens")
-    st.caption("Chest radiograph review Â· v" + APP_VERSION)
+    st.caption("Chest radiograph review - v" + APP_VERSION)
     st.markdown("**Review workflow**")
     st.write("1. Submit a study\n\n2. Generate independent observations\n\n3. Compare report\n\n4. Review and export")
     st.divider()
@@ -398,7 +425,7 @@ if not consent or st.session_state.get("review_id") != review_id:
     st.session_state["review_id"] = review_id
 
 def seconds_label(value):
-    return "â" if value is None else f"{value:.1f} s"
+    return "-" if value is None else f"{value:.1f} s"
 
 if run:
     st.session_state.pop("result", None)
@@ -409,7 +436,7 @@ if run:
         reused = "image_cache" in st.session_state
         if not reused:
             stage_start = time.monotonic()
-            with st.spinner("Stage 1 of 2 Â· Generating independent image observations..." if mode == "Report concordance" else "Generating independent image observations...", show_time=True):
+            with st.spinner("Stage 1 of 2 - Generating independent image observations..." if mode == "Report concordance" else "Generating independent image observations...", show_time=True):
                 a = request(client, model, Assessment, IMAGE_PROMPT, image, profile)
             st.session_state["image_cache"] = a.model_dump()
             st.session_state["image_seconds"] = round(time.monotonic() - stage_start, 1)
@@ -428,7 +455,7 @@ if run:
             else:
                 stage_start = time.monotonic()
                 try:
-                    with st.spinner("Stage 2 of 2 Â· Comparing report with independent observations...", show_time=True):
+                    with st.spinner("Stage 2 of 2 - Comparing report with independent observations...", show_time=True):
                         c = request(client, compare_model, Comparison, comparison_input(a.model_dump(), report, context))
                     result["comparison"] = c.model_dump()
                     result["comparison_status"] = "Completed"
